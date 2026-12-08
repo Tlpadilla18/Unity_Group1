@@ -102,7 +102,7 @@ Free Render services sleep when idle; the first request can take ~30-50 s. The g
 | GET | `/progress` | – | 200 progress | 401 not logged in |
 | PUT | `/progress` | progress JSON | 200 | 401, **400 if `username` isn't you** |
 | PUT | `/users/:username/progress` | progress JSON | 200 | 401, **400 if `:username` isn't you** |
-| GET | `/leaderboard` | – | 200 top 10 | – |
+| GET | `/leaderboard?limit=N` | – | 200 players ranked by kills (default 100, max 500) + `you` (your own rank, if logged in) | – |
 
 Errors are always `{"error": "message"}`; the game shows the message to the player.
 
