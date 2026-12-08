@@ -12,7 +12,7 @@
  *   GET  /progress                      -> 200 progress            (401 not logged in)
  *   PUT  /progress  progress JSON       -> 200                     (400 if it names another user)
  *   PUT  /users/:username/progress      -> same, 400 if :username isn't you
- *   GET  /leaderboard                   -> top 10 players (public)
+ *   GET  /leaderboard?limit=N           -> players ranked by kills (public) + your own rank if logged in
  *
  * Auth: the session cookie "shape.sid". Because the game (GitHub Pages) and this API live on
  * different sites, browsers may block that cookie, so login/signup also return "token"
@@ -317,20 +317,46 @@ app.put('/users/:username/progress', requireAuth, (req, res, next) => {
   next();
 }, saveProgress);
 
+/**
+ * Kill ranking (public). Players with the same kills share a rank (1, 2, 2, 4...).
+ * ?limit=N (1-500, default 100). If the caller is logged in, "you" holds their own row
+ * so the game can show their rank even when they're outside the list.
+ */
 app.get('/leaderboard', asyncRoute(async (req, res) => {
-  const top = await users
-    .find({}, { projection: { _id: 0, username: 1, 'progress.highestLevel': 1, 'progress.bestMass': 1, 'progress.totalKills': 1 } })
-    .sort({ 'progress.highestLevel': -1, 'progress.bestMass': -1 })
-    .limit(10)
-    .toArray();
-  res.json({
-    players: top.map((u) => ({
-      username: u.username,
-      highestLevel: u.progress?.highestLevel ?? 1,
-      bestMass: Math.floor(u.progress?.bestMass ?? 0),
-      totalKills: u.progress?.totalKills ?? 0,
-    })),
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 100, 1), 500);
+  const kills = (u) => u.progress?.totalKills ?? 0;
+  const row = (u, rank) => ({
+    rank,
+    username: u.username,
+    totalKills: kills(u),
+    highestLevel: u.progress?.highestLevel ?? 1,
+    bestMass: Math.floor(u.progress?.bestMass ?? 0),
+    gamesPlayed: u.progress?.gamesPlayed ?? 0,
   });
+  const playersAhead = (k) => users.countDocuments({ 'progress.totalKills': { $gt: k } });
+
+  const [top, total] = await Promise.all([
+    users
+      .find({}, { projection: { _id: 0, username: 1, progress: 1 } })
+      .sort({ 'progress.totalKills': -1, 'progress.bestMass': -1, usernameLower: 1 })
+      .limit(limit)
+      .toArray(),
+    users.countDocuments(),
+  ]);
+
+  const players = [];
+  top.forEach((u, i) => {
+    const prev = players[i - 1];
+    players.push(row(u, prev && prev.totalKills === kills(u) ? prev.rank : i + 1));
+  });
+
+  let you = null;
+  if (req.session && req.session.userId) {
+    const me = await users.findOne({ _id: new ObjectId(req.session.userId) }, { projection: { username: 1, progress: 1 } });
+    if (me) you = row(me, (await playersAhead(kills(me))) + 1);
+  }
+
+  res.json({ total, players, you });
 }));
 
 app.use((req, res) => res.status(404).json({ error: 'Not found.' }));
@@ -349,6 +375,7 @@ async function start() {
   await client.connect();
   users = client.db(MONGODB_DB).collection('users');
   await users.createIndex({ usernameLower: 1 }, { unique: true });
+  await users.createIndex({ 'progress.totalKills': -1 }); // leaderboard sort + rank count
 
   app.listen(PORT, () => {
     console.log(`Shape game API listening on port ${PORT} (${isProd ? 'production' : 'development'})`);
